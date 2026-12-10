@@ -1,0 +1,53 @@
+# Example configuration for subagent-skills.
+#
+# Place this file at either:
+#   - User level:    ~/.config/subagent-skills/config.toml
+#   - Project level: <repo>/.agents/subagent-skills.toml  (or <repo>/.subagent-skills.toml)
+#
+# Relative paths in `rules` and `extra_rules` resolve against the directory
+# containing this TOML file. `~` is expanded to the home directory.
+
+# Optional shared rules appended to built-in default_rules.md for both Codex and Claude Code.
+# extra_rules = ["project-rules.md"]
+
+[codex]
+# Pin a specific model ID instead of following ~/.codex/config.toml.
+# Useful when a local model switcher rewrites config.toml.
+# model = "gpt-5.4"
+
+# Default reasoning effort (low | medium | high | xhigh | max, depending on model).
+# effort = "high"
+
+# Default sandbox mode: read-only | workspace-write | danger-full-access
+# sandbox = "danger-full-access"
+
+# Replace built-in default_rules.md (set to "" to disable base rules).
+# rules = ""
+
+# Additional rules appended only for Codex threads.
+# extra_rules = ["codex-extra-rules.md"]
+
+# Custom Codex app-server control socket path (otherwise uses $CODEX_CONTROL_SOCK or $CODEX_HOME).
+# socket = "~/.codex/app-server-control/app-server-control.sock"
+
+[claude]
+# Claude Code binary name or path (override when using a custom wrapper CLI).
+# cli = "claude"
+
+# Explicit config directory (optional; auto-detected from $CLAUDE_CONFIG_DIR or ~/.<cli>).
+# config_dir = "~/.claude"
+
+# Default model alias or full ID (omit to follow Claude Code's configured default).
+# model = "opus"
+
+# Default reasoning effort (low | medium | high | max).
+# effort = "high"
+
+# Default sandbox mode for background start/fork (headless `ask` stays read-only by default).
+# sandbox = "danger-full-access"
+
+# Replace built-in default_rules.md (set to "" to disable base rules).
+# rules = ""
+
+# Additional rules appended only for Claude Code sessions.
+# extra_rules = ["claude-extra-rules.md"]
