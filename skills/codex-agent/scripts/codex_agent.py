@@ -53,6 +53,8 @@ import asyncio
 import contextlib
 import json
 import os
+import shutil
+import socket
 import sys
 import time
 import tomllib
@@ -61,7 +63,11 @@ from pathlib import Path
 from typing import Any
 
 from websockets.asyncio.client import unix_connect
+from websockets.client import ClientProtocol
 from websockets.exceptions import ConnectionClosed
+from websockets.frames import Frame, Opcode
+from websockets.http11 import Response
+from websockets.uri import parse_uri
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_RULES = HERE / 'default_rules.md'
@@ -95,7 +101,7 @@ def find_project_config(start_dir: Path) -> Path | None:
 
 def load_toml_file(path: Path) -> dict[str, Any]:
     try:
-        return tomllib.loads(path.read_text(encoding='utf-8'))
+        return tomllib.loads(path.read_text(encoding='utf-8-sig'))
     except tomllib.TOMLDecodeError as exc:
         sys.exit(f'invalid TOML in {path}: {exc}')
     except OSError as exc:
@@ -241,7 +247,7 @@ def render_rules(cfg: dict[str, Any], name: str) -> str | None:
         p = Path(raw)
         if not p.is_file():
             sys.exit(f'rules file not found: {p}')
-        text = p.read_text(encoding='utf-8').replace('{name}', name).strip()
+        text = p.read_text(encoding='utf-8-sig').replace('{name}', name).strip()
         if text:
             parts.append(text)
     return '\n\n'.join(parts) if parts else None
@@ -283,10 +289,157 @@ class Daemon:
                 await self.receive()
 
 
+def _supports_unix_connect() -> bool:
+    return sys.platform != 'win32' and hasattr(socket, 'AF_UNIX')
+
+
+class ProxyWebSocket:
+    """Async WebSocket client tunneled through `codex app-server proxy` stdio (used on Windows)."""
+
+    def __init__(self, proc: asyncio.subprocess.Process, proto: ClientProtocol):
+        assert proc.stdin is not None and proc.stdout is not None
+        self.proc = proc
+        self._stdin = proc.stdin
+        self._stdout = proc.stdout
+        self.proto = proto
+        self._events: deque[Any] = deque()
+        self._fragments: list[bytes] = []
+        self._closed = False
+
+    async def _flush(self) -> None:
+        wrote = False
+        for data in self.proto.data_to_send():
+            if data:
+                self._stdin.write(data)
+                wrote = True
+        if wrote:
+            await self._stdin.drain()
+
+    async def _read_stderr(self) -> str:
+        if self.proc.stderr is None:
+            return ''
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(1.0):
+                data = await self.proc.stderr.read()
+            return data.decode('utf-8', errors='replace').strip()
+        return ''
+
+    @classmethod
+    async def connect(cls, sock: str, *, handshake_timeout: float = 10.0) -> ProxyWebSocket:
+        codex_bin = shutil.which('codex')
+        if not codex_bin:
+            raise FileNotFoundError('codex executable not found in PATH')
+        cmd = [codex_bin, 'app-server', 'proxy']
+        if sock:
+            cmd.extend(['--sock', sock])
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        proto = ClientProtocol(parse_uri('ws://localhost/'), max_size=None)
+        proto.send_request(proto.connect())
+        ws = cls(proc, proto)
+        try:
+            await ws._flush()
+            async with asyncio.timeout(handshake_timeout):
+                while True:
+                    chunk = await ws._stdout.read(65536)
+                    if not chunk:
+                        err = await ws._read_stderr()
+                        raise OSError(err or 'codex app-server proxy exited before WebSocket handshake')
+                    proto.receive_data(chunk)
+                    events = proto.events_received()
+                    await ws._flush()
+                    for idx, ev in enumerate(events):
+                        if isinstance(ev, Response):
+                            if proto.handshake_exc is not None:
+                                raise OSError(f'WebSocket handshake failed: {proto.handshake_exc}') from proto.handshake_exc
+                            ws._events.extend(events[idx + 1 :])
+                            return ws
+        except BaseException:
+            await ws.close()
+            raise
+
+    async def send(self, text: str) -> None:
+        if self._closed:
+            raise OSError('Codex app-server proxy connection is closed')
+        self.proto.send_text(text.encode('utf-8'))
+        await self._flush()
+
+    async def recv(self) -> str:
+        while True:
+            while self._events:
+                ev = self._events.popleft()
+                if not isinstance(ev, Frame):
+                    continue
+                if ev.opcode in (Opcode.TEXT, Opcode.BINARY):
+                    self._fragments = [ev.data]
+                    if ev.fin:
+                        data = b''.join(self._fragments)
+                        self._fragments.clear()
+                        return data.decode('utf-8', errors='replace')
+                elif ev.opcode == Opcode.CONT:
+                    if self._fragments:
+                        self._fragments.append(ev.data)
+                        if ev.fin:
+                            data = b''.join(self._fragments)
+                            self._fragments.clear()
+                            return data.decode('utf-8', errors='replace')
+                elif ev.opcode == Opcode.CLOSE:
+                    with contextlib.suppress(OSError):
+                        await self._flush()
+                    raise OSError('Codex app-server proxy connection closed by peer')
+                elif ev.opcode in (Opcode.PING, Opcode.PONG):
+                    await self._flush()
+            chunk = await self._stdout.read(65536)
+            if not chunk:
+                self.proto.receive_eof()
+                raise OSError('Codex app-server proxy connection closed')
+            self.proto.receive_data(chunk)
+            self._events.extend(self.proto.events_received())
+            await self._flush()
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        with contextlib.suppress(Exception):
+            self.proto.send_close()
+            await self._flush()
+        with contextlib.suppress(Exception):
+            self._stdin.close()
+        if self.proc.returncode is None:
+            try:
+                await asyncio.wait_for(self.proc.wait(), timeout=0.5)
+                return
+            except TimeoutError:
+                pass
+            with contextlib.suppress(ProcessLookupError):
+                self.proc.terminate()
+            try:
+                await asyncio.wait_for(self.proc.wait(), timeout=2.0)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    self.proc.kill()
+                with contextlib.suppress(Exception):
+                    await self.proc.wait()
+
+
+async def _open_ws(sock: str):
+    if _supports_unix_connect():
+        try:
+            return await unix_connect(sock, uri='ws://localhost/', max_size=None)
+        except (NotImplementedError, AttributeError):
+            pass
+    return await ProxyWebSocket.connect(sock)
+
+
 async def connect(sock: str, *, exit_on_error: bool = True) -> Daemon:
     try:
-        ws = await unix_connect(sock, uri='ws://localhost/', max_size=None)
-    except OSError as exc:
+        ws = await _open_ws(sock)
+    except (OSError, TimeoutError) as exc:
         if not exit_on_error:
             raise
         sys.exit(
@@ -294,11 +447,16 @@ async def connect(sock: str, *, exit_on_error: bool = True) -> Daemon:
             'check daemon status with: codex app-server daemon version'
         )
     daemon = Daemon(ws)
-    await daemon.call(
-        'initialize',
-        {'clientInfo': {'name': 'codex-agent', 'version': '3'}, 'capabilities': {'experimentalApi': True}},
-    )
-    await ws.send(json.dumps({'method': 'initialized'}))
+    try:
+        await daemon.call(
+            'initialize',
+            {'clientInfo': {'name': 'codex-agent', 'version': '3'}, 'capabilities': {'experimentalApi': True}},
+        )
+        await ws.send(json.dumps({'method': 'initialized'}))
+    except BaseException:
+        with contextlib.suppress(Exception):
+            await ws.close()
+        raise
     return daemon
 
 
@@ -342,8 +500,8 @@ async def run_turn(
     effort: str | None = None,
     schema_path: str | None = None,
 ) -> str:
-    text = Path(message_path).read_text(encoding='utf-8')
-    schema = json.loads(Path(schema_path).read_text(encoding='utf-8')) if schema_path else None
+    text = Path(message_path).read_text(encoding='utf-8-sig')
+    schema = json.loads(Path(schema_path).read_text(encoding='utf-8-sig')) if schema_path else None
     if schema is not None:
         # Some OpenAI-compatible gateways ignore Responses `text.format` / outputSchema, so append
         # an explicit prompt fallback as well.
@@ -507,7 +665,7 @@ async def finished_turn(thread_id: str, poll: float, sock: str, timeout: float =
             finally:
                 with contextlib.suppress(Exception):
                     await daemon.ws.close()
-        except (ConnectionClosed, OSError):
+        except (ConnectionClosed, OSError, TimeoutError):
             sleep_s = poll
             if deadline is not None:
                 remaining = deadline - time.monotonic()
@@ -584,7 +742,7 @@ async def cmd_steer(args: argparse.Namespace) -> int:
             {
                 'threadId': args.thread_id,
                 'expectedTurnId': turn['id'],
-                'input': [{'type': 'text', 'text': Path(args.message).read_text(encoding='utf-8')}],
+                'input': [{'type': 'text', 'text': Path(args.message).read_text(encoding='utf-8-sig')}],
             },
         )
     print(turn['id'])
@@ -623,7 +781,7 @@ async def cmd_models(args: argparse.Namespace) -> int:
     codex_cfg: dict[str, Any] = {}
     if codex_cfg_path.is_file():
         with contextlib.suppress(tomllib.TOMLDecodeError, OSError):
-            codex_cfg = tomllib.loads(codex_cfg_path.read_text(encoding='utf-8'))
+            codex_cfg = tomllib.loads(codex_cfg_path.read_text(encoding='utf-8-sig'))
     print(
         f"configured: model={cfg['model'] or '(follows config.toml)'} "
         f"effort={cfg['effort'] or '(follows config.toml)'}; "
@@ -737,7 +895,15 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            with contextlib.suppress(Exception):
+                stream.reconfigure(encoding='utf-8', errors='replace')
+
+
 def main() -> None:
+    _configure_stdio()
     parser = build_parser()
     args = parser.parse_args()
     commands = {

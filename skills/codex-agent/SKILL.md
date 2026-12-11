@@ -15,7 +15,7 @@ The helper script lives at `scripts/codex_agent.py` inside this skill directory.
 
 - **Delegate to Codex**: Substantial code implementation or refactoring, multi-step debugging, long-running verification or monitoring jobs, independent parallel investigations.
 - **Handle inline**: Single greps, quick status checks, or small few-line edits.
-- **Prerequisites**: `codex app-server daemon version` reports running; `CA models` lists available models; `uv` is installed.
+- **Prerequisites**: `codex app-server daemon version` reports running; `CA models` lists available models; `uv` is installed (connects via Unix socket on macOS/Linux and `codex app-server proxy` on Windows).
 
 ## Configuration & Layered Rules
 

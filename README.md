@@ -28,40 +28,51 @@ Instead of opaque one-shot subshells, delegated workers run as named native back
 
 ## Prerequisites
 
+Works on **macOS, Linux, and Windows**:
+
 - **For `codex-agent`**:
-  - OpenAI Codex CLI with `app-server daemon` support (`codex app-server daemon version` should show running).
+  - OpenAI Codex CLI with `app-server daemon` support (`codex app-server daemon version` should show running). Connects directly over the Unix domain socket on macOS/Linux and via `codex app-server proxy` on Windows.
   - [`uv`](https://docs.astral.sh/uv/) installed (`uv run` handles Python 3.11+ and `websockets` automatically).
 - **For `claude-agent`**:
   - Claude Code CLI with background agent support (`claude --bg`, `claude agents`, `claude attach`, `claude logs`).
-  - `python3` (3.9+, zero third-party packages).
+  - `python3` / `python` (3.9+, zero third-party packages).
 
 ## Installation
 
-### 1. Clone into `~/.agents/subagent-skills` and install with `install.sh`
+### 1. Clone into `~/.agents/subagent-skills` and run the installer
+
+macOS / Linux:
 
 ```bash
 git clone https://github.com/Tsukumi233/subagent-skills.git ~/.agents/subagent-skills
 ~/.agents/subagent-skills/install.sh
 ```
 
-Keeping the repo in `~/.agents/subagent-skills` (one level above `~/.agents/skills/`) keeps your workspace tidy and lets every symlinked agent pick up updates with a single `git -C ~/.agents/subagent-skills pull`.
+Windows (PowerShell) or cross-platform Python:
 
-By default, `install.sh` symlinks both skills into `~/.agents/skills`, plus `~/.claude/skills` and `~/.codex/skills` when `~/.claude` or `~/.codex` exist.
+```powershell
+git clone https://github.com/Tsukumi233/subagent-skills.git "$HOME\.agents\subagent-skills"
+python "$HOME\.agents\subagent-skills\install.py"
+```
 
-Common install options:
+Keeping the repo in `~/.agents/subagent-skills` (one level above `~/.agents/skills/`) keeps your workspace tidy and lets every linked agent pick up updates with a single `git -C ~/.agents/subagent-skills pull`.
+
+By default, both `install.sh` and `install.py` link both skills into `~/.agents/skills`, plus `~/.claude/skills` and `~/.codex/skills` when `~/.claude` or `~/.codex` exist. On Windows without symlink privileges, `install.py` automatically falls back to NTFS directory junctions.
+
+Common install options (same flags for `install.sh` and `install.py`):
 
 ```bash
 # Install into specific directories (for example, a custom CLI wrapper config dir)
-~/.agents/subagent-skills/install.sh --target ~/.claude/skills --target ~/.my-agent/skills
+python3 ~/.agents/subagent-skills/install.py --target ~/.claude/skills --target ~/.my-agent/skills
 
 # Install only one skill
-~/.agents/subagent-skills/install.sh --skill claude-agent
+python3 ~/.agents/subagent-skills/install.py --skill claude-agent
 
-# Copy into a repository instead of symlinking
-~/.agents/subagent-skills/install.sh --project /path/to/your-repo --copy
+# Copy into a repository instead of linking
+python3 ~/.agents/subagent-skills/install.py --project /path/to/your-repo --copy
 
 # Uninstall
-~/.agents/subagent-skills/install.sh --uninstall
+python3 ~/.agents/subagent-skills/install.py --uninstall
 ```
 
 ### 2. Or use with `skills` CLI / manual symlink

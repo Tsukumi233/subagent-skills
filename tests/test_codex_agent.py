@@ -261,6 +261,125 @@ class CodexAgentTests(unittest.TestCase):
             parsed = json.loads(out.getvalue())
             self.assertEqual(parsed['cwd'], str(root.resolve()))
 
+    def test_utf8_bom_config_and_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.git').mkdir()
+            (root / 'r.md').write_bytes('\ufeffBOM RULE for {name}'.encode('utf-8'))
+            (root / '.subagent-skills.toml').write_bytes(
+                '\ufeff[codex]\nmodel = "bom-model"\nextra_rules = ["r.md"]\n'.encode('utf-8')
+            )
+            with self._clean_env({'XDG_CONFIG_HOME': str(root / 'xdg')}):
+                cfg = self.mod.resolve_config(str(root))
+                self.assertEqual(cfg['model'], 'bom-model')
+                rendered = self.mod.render_rules(cfg, 't-bom')
+                self.assertIn('BOM RULE for t-bom', rendered)
+                self.assertNotIn('\ufeff', rendered)
+
+    def test_open_ws_uses_proxy_when_unix_connect_unavailable(self):
+        sentinel = object()
+
+        async def fake_proxy_connect(sock: str):
+            return (sentinel, sock)
+
+        with (
+            mock.patch.object(self.mod, '_supports_unix_connect', return_value=False),
+            mock.patch.object(self.mod.ProxyWebSocket, 'connect', side_effect=fake_proxy_connect),
+        ):
+            res = asyncio.run(self.mod._open_ws('/tmp/test.sock'))
+        self.assertEqual(res, (sentinel, '/tmp/test.sock'))
+
+        async def boom_unix(*_args, **_kwargs):
+            raise NotImplementedError
+
+        with (
+            mock.patch.object(self.mod, '_supports_unix_connect', return_value=True),
+            mock.patch.object(self.mod, 'unix_connect', side_effect=boom_unix),
+            mock.patch.object(self.mod.ProxyWebSocket, 'connect', side_effect=fake_proxy_connect),
+        ):
+            res2 = asyncio.run(self.mod._open_ws('/tmp/test2.sock'))
+        self.assertEqual(res2, (sentinel, '/tmp/test2.sock'))
+
+    def test_proxy_websocket_handshake_coalesced_and_fragmented_frames(self):
+        from websockets.frames import Frame, Opcode
+        from websockets.server import ServerProtocol
+
+        async def exercise():
+            server = ServerProtocol(max_size=None)
+            server_to_client = asyncio.StreamReader()
+            received_on_server: list[str] = []
+
+            class FakeStdin:
+                def __init__(self):
+                    self.closed = False
+
+                def write(self, data: bytes):
+                    server.receive_data(data)
+                    for ev in server.events_received():
+                        if hasattr(ev, 'path'):
+                            server.send_response(server.accept(ev))
+                            # Coalesce a notification frame into the same chunk as the HTTP 101 response.
+                            server.send_text(json.dumps({'method': 'early/notify', 'params': {'n': 1}}).encode('utf-8'))
+                            # Also send a ping and a fragmented message immediately after.
+                            server.send_ping(b'hi')
+                            server.send_frame(Frame(Opcode.TEXT, b'{"part":', fin=False))
+                            server.send_frame(Frame(Opcode.CONT, b'"ok"}', fin=True))
+                        elif isinstance(ev, Frame) and ev.opcode == Opcode.TEXT:
+                            received_on_server.append(ev.data.decode('utf-8'))
+                            server.send_text(json.dumps({'echo': json.loads(ev.data.decode('utf-8'))}).encode('utf-8'))
+                    for out in server.data_to_send():
+                        if out:
+                            server_to_client.feed_data(out)
+
+                async def drain(self):
+                    return None
+
+                def close(self):
+                    self.closed = True
+                    server_to_client.feed_eof()
+
+            class FakeProc:
+                def __init__(self):
+                    self.stdin = FakeStdin()
+                    self.stdout = server_to_client
+                    self.stderr = asyncio.StreamReader()
+                    self.stderr.feed_eof()
+                    self.returncode = None
+
+                def terminate(self):
+                    self.returncode = 0
+
+                def kill(self):
+                    self.returncode = -9
+
+                async def wait(self):
+                    self.returncode = 0
+                    return 0
+
+            fake_proc = FakeProc()
+
+            async def fake_create_subproc(*_cmd, **_kwargs):
+                return fake_proc
+
+            with (
+                mock.patch.object(self.mod.shutil, 'which', return_value='codex'),
+                mock.patch.object(asyncio, 'create_subprocess_exec', side_effect=fake_create_subproc),
+            ):
+                ws = await self.mod.ProxyWebSocket.connect('/tmp/mock.sock')
+                msg1 = json.loads(await ws.recv())
+                msg2 = json.loads(await ws.recv())
+                await ws.send(json.dumps({'id': 7}))
+                msg3 = json.loads(await ws.recv())
+                await ws.close()
+                return msg1, msg2, msg3, received_on_server, fake_proc.stdin.closed
+
+        m1, m2, m3, received_on_server, stdin_closed = asyncio.run(exercise())
+        self.assertEqual(m1, {'method': 'early/notify', 'params': {'n': 1}})
+        self.assertEqual(m2, {'part': 'ok'})
+        self.assertEqual(m3, {'echo': {'id': 7}})
+        self.assertEqual(received_on_server, ['{"id": 7}'])
+        self.assertTrue(stdin_closed)
+
 
 if __name__ == '__main__':
     unittest.main()

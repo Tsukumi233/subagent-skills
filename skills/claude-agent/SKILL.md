@@ -9,7 +9,7 @@ Run delegated tasks on local Claude Code as named background sessions visible in
 
 You act as tech lead: write a clear brief, launch the worker, wait for completion, and review its output.
 
-The helper script lives at `scripts/claude_agent.py` inside this skill directory and uses only the Python standard library (Python 3.9+). Below, `CLA` stands for `python3 <this-skill-dir>/scripts/claude_agent.py` (always invoke with the resolved absolute path). Always write briefs and follow-up messages to files and pass file paths to avoid shell quoting issues.
+The helper script lives at `scripts/claude_agent.py` inside this skill directory and uses only the Python standard library (Python 3.9+). Below, `CLA` stands for `python3 <this-skill-dir>/scripts/claude_agent.py` (or `python` on Windows; always invoke with the resolved absolute path). Always write briefs and follow-up messages to files and pass file paths to avoid shell quoting issues.
 
 ## When to Delegate to Claude Code
 

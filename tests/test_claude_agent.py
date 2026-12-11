@@ -80,6 +80,9 @@ class ClaudeAgentTests(unittest.TestCase):
             with mock.patch.object(Path, 'home', return_value=fake_home):
                 self.assertEqual(self.mod.detect_config_dir('myclaude'), wrapper_dir)
                 self.assertEqual(self.mod.detect_config_dir('/usr/local/bin/myclaude'), wrapper_dir)
+                self.assertEqual(self.mod.detect_config_dir(r'C:\tools\myclaude.exe'), wrapper_dir)
+                self.assertEqual(self.mod.detect_config_dir('myclaude.CMD'), wrapper_dir)
+                self.assertEqual(self.mod.detect_config_dir(r'C:\tools\claude.exe'), fake_home / '.claude')
                 self.assertEqual(self.mod.detect_config_dir('otherclaude'), fake_home / '.claude')
 
     def test_four_layer_precedence_and_ask_keeps_readonly_default(self):
@@ -220,6 +223,57 @@ class ClaudeAgentTests(unittest.TestCase):
             parsed = json.loads(out.getvalue())
             self.assertEqual(parsed['cli'], 'claude')
             self.assertEqual(parsed['cwd'], str(root.resolve()))
+
+    def test_pid_alive_checks_live_exited_and_invalid_pids(self):
+        import sys
+
+        self.assertTrue(self.mod.pid_alive(os.getpid()))
+        self.assertFalse(self.mod.pid_alive(None))
+        self.assertFalse(self.mod.pid_alive(0))
+        self.assertFalse(self.mod.pid_alive(-1))
+
+        proc = subprocess.Popen([sys.executable, '-c', 'pass'])
+        proc.wait()
+        self.assertFalse(self.mod.pid_alive(proc.pid))
+
+    def test_run_cli_resolves_executable_and_uses_utf8(self):
+        captured: dict = {}
+
+        def fake_run(cmd, **kwargs):
+            captured['cmd'] = cmd
+            captured['kwargs'] = kwargs
+            return subprocess.CompletedProcess(cmd, 0, stdout='ok', stderr='')
+
+        with (
+            mock.patch.object(self.mod.shutil, 'which', return_value='/resolved/claude.cmd'),
+            mock.patch.object(subprocess, 'run', side_effect=fake_run),
+        ):
+            proc = self.mod.run_cli(['claude', '--version'])
+
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(captured['cmd'], ['/resolved/claude.cmd', '--version'])
+        self.assertEqual(captured['kwargs']['encoding'], 'utf-8')
+        self.assertEqual(captured['kwargs']['errors'], 'replace')
+
+    def test_parse_job_id_strips_ansi_and_handles_separators(self):
+        self.assertEqual(self.mod.parse_job_id('\x1b[32mbackgrounded · abcd1234\x1b[0m\n', ''), 'abcd1234')
+        self.assertEqual(self.mod.parse_job_id('', 'backgrounded - ef567890\n'), 'ef567890')
+
+    def test_utf8_bom_config_and_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '.git').mkdir()
+            (root / '.subagent-skills.toml').write_bytes('\ufeff[claude]\nmodel = "opus"\n'.encode('utf-8'))
+            brief = root / 'brief.md'
+            brief.write_bytes('\ufeffHello BOM'.encode('utf-8'))
+            schema = root / 'schema.json'
+            schema.write_bytes('\ufeff{"type": "object"}'.encode('utf-8'))
+            with self._clean_env({'XDG_CONFIG_HOME': str(root / 'xdg')}):
+                cfg = self.mod.resolve_config(str(root))
+                self.assertEqual(cfg['model'], 'opus')
+            prompt = self.mod.build_prompt(str(brief), str(schema), append_schema=True)
+            self.assertTrue(prompt.startswith('Hello BOM'))
+            self.assertIn('"type": "object"', prompt)
 
 
 if __name__ == '__main__':

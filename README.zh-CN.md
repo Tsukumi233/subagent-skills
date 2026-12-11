@@ -28,40 +28,51 @@
 
 ## 前置条件
 
+支持 **macOS、Linux 与 Windows**：
+
 - **使用 `codex-agent`**：
-  - 安装支持 `app-server daemon` 的 Codex CLI（`codex app-server daemon version` 显示 running）。
+  - 安装支持 `app-server daemon` 的 Codex CLI（`codex app-server daemon version` 显示 running）。macOS/Linux 直连控制 socket，Windows 自动通过 `codex app-server proxy` 隧道连接。
   - 安装 [`uv`](https://docs.astral.sh/uv/)（自动管理 Python 3.11+ 和 `websockets`）。
 - **使用 `claude-agent`**：
   - 安装支持后台代理（`--bg`、`agents`、`attach`、`logs`）的 Claude Code CLI。
-  - 系统自带 `python3`（3.9+，零第三方依赖）。
+  - `python3` / `python`（3.9+，零第三方依赖）。
 
 ## 安装
 
 ### 1. 克隆到 `~/.agents/subagent-skills` 并运行安装脚本
+
+macOS / Linux：
 
 ```bash
 git clone https://github.com/Tsukumi233/subagent-skills.git ~/.agents/subagent-skills
 ~/.agents/subagent-skills/install.sh
 ```
 
-将仓库放在 `~/.agents/subagent-skills`（`~/.agents/skills/` 的上一层），既不占用项目目录，后续只需 `git -C ~/.agents/subagent-skills pull` 即可让所有软链自动更新。
+Windows（PowerShell）或跨平台 Python：
 
-默认会将两个 skill 软链到 `~/.agents/skills`，并在检测到 `~/.claude` 或 `~/.codex` 目录时同步链接到 `~/.claude/skills` 与 `~/.codex/skills`。
+```powershell
+git clone https://github.com/Tsukumi233/subagent-skills.git "$HOME\.agents\subagent-skills"
+python "$HOME\.agents\subagent-skills\install.py"
+```
 
-常用参数：
+将仓库放在 `~/.agents/subagent-skills`（`~/.agents/skills/` 的上一层），既不占用项目目录，后续只需 `git -C ~/.agents/subagent-skills pull` 即可让所有链接自动更新。
+
+默认会将两个 skill 链接到 `~/.agents/skills`，并在检测到 `~/.claude` 或 `~/.codex` 目录时同步链接到 `~/.claude/skills` 与 `~/.codex/skills`。在未开启开发者模式的 Windows 上，`install.py` 会自动回退到 NTFS 目录联接（junction）。
+
+常用参数（`install.sh` 与 `install.py` 参数一致）：
 
 ```bash
 # 指定安装目标目录（例如自定义包装 CLI 的技能目录）
-~/.agents/subagent-skills/install.sh --target ~/.claude/skills --target ~/.my-agent/skills
+python3 ~/.agents/subagent-skills/install.py --target ~/.claude/skills --target ~/.my-agent/skills
 
 # 只安装其中一个 skill
-~/.agents/subagent-skills/install.sh --skill claude-agent
+python3 ~/.agents/subagent-skills/install.py --skill claude-agent
 
-# 复制到具体项目的 .agents/skills 下（不建软链）
-~/.agents/subagent-skills/install.sh --project /path/to/your-repo --copy
+# 复制到具体项目的 .agents/skills 下（不建链接）
+python3 ~/.agents/subagent-skills/install.py --project /path/to/your-repo --copy
 
 # 卸载
-~/.agents/subagent-skills/install.sh --uninstall
+python3 ~/.agents/subagent-skills/install.py --uninstall
 ```
 
 ### 2. 单 Skill 独立复用

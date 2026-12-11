@@ -57,9 +57,11 @@ Configuration precedence (highest to lowest):
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -80,7 +82,7 @@ TERMINAL_STATES = {'done', 'failed', 'error', 'stopped', 'exited', 'crashed'}
 BLOCKED_STATES = {'blocked', 'waiting_input', 'needs_approval'}
 ACTIVE_STATES = {'starting', 'working', 'running', 'queued'}
 ANSI_RE = re.compile(r'\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))')
-JOB_ID_RE = re.compile(r'backgrounded\s*·\s*([0-9a-f]{8})\b')
+JOB_ID_RE = re.compile(r'backgrounded\s*[·•\-]\s*([0-9a-f]{8})\b')
 READ_ONLY_TOOLS = ('Edit', 'Write', 'NotebookEdit')
 READ_ONLY_NOTE = (
     '[Read-only mode] Edit, Write, and NotebookEdit are disabled. '
@@ -199,7 +201,7 @@ def _parse_toml_fallback(text: str, path: Path) -> dict[str, Any]:
 
 def load_toml_file(path: Path) -> dict[str, Any]:
     try:
-        text = path.read_text(encoding='utf-8')
+        text = path.read_text(encoding='utf-8-sig')
     except OSError as exc:
         sys.exit(f'failed to read {path}: {exc}')
     if tomllib is not None:
@@ -259,8 +261,13 @@ def _dedupe(items: list[str], exclude: str | None = None) -> list[str]:
 
 
 def detect_config_dir(cli: str) -> Path:
-    base = os.path.basename(cli)
-    if base and base != 'claude':
+    base = re.split(r'[/\\]', cli.rstrip('/\\'))[-1]
+    lower = base.lower()
+    for ext in ('.exe', '.cmd', '.bat', '.ps1'):
+        if lower.endswith(ext):
+            base = base[: -len(ext)]
+            break
+    if base and base.lower() != 'claude':
         candidate = Path.home() / f'.{base}'
         if candidate.is_dir():
             return candidate
@@ -416,11 +423,42 @@ def read_roster(cfg_dir: Path) -> dict[str, Any]:
     return data.get('workers', {}) if isinstance(data, dict) else {}
 
 
+def _pid_alive_windows(pid: int) -> bool:
+    import ctypes
+
+    process_query_limited_information = 0x1000
+    still_active = 259
+    error_access_denied = 5
+
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    kernel32.GetExitCodeProcess.restype = ctypes.c_int
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+
+    handle = kernel32.OpenProcess(process_query_limited_information, 0, int(pid))
+    if not handle:
+        return ctypes.get_last_error() == error_access_denied
+    try:
+        exit_code = ctypes.c_uint32()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return False
+        return exit_code.value == still_active
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def pid_alive(pid: int | None) -> bool:
-    if not pid:
+    if not pid or pid <= 0:
         return False
+    if sys.platform == 'win32':
+        return _pid_alive_windows(pid)
     try:
         os.kill(pid, 0)
+        return True
+    except PermissionError:
         return True
     except OSError:
         return False
@@ -492,7 +530,7 @@ def build_rules(cfg: dict[str, Any], name: str) -> str | None:
         p = Path(raw)
         if not p.is_file():
             sys.exit(f'rules file not found: {p}')
-        text = p.read_text(encoding='utf-8').replace('{name}', name).strip()
+        text = p.read_text(encoding='utf-8-sig').replace('{name}', name).strip()
         if text:
             parts.append(text)
     if cfg['sandbox'] == 'read-only':
@@ -501,9 +539,9 @@ def build_rules(cfg: dict[str, Any], name: str) -> str | None:
 
 
 def build_prompt(message_path: str, schema_path: str | None, append_schema: bool = True) -> str:
-    text = Path(message_path).read_text(encoding='utf-8')
+    text = Path(message_path).read_text(encoding='utf-8-sig')
     if schema_path and append_schema:
-        schema = json.loads(Path(schema_path).read_text(encoding='utf-8'))
+        schema = json.loads(Path(schema_path).read_text(encoding='utf-8-sig'))
         text += (
             '\n\nOutput ONLY a single JSON object matching this JSON Schema as your final message, '
             'with no surrounding prose or markdown fences:\n'
@@ -523,10 +561,17 @@ def sandbox_flags(sandbox: str) -> list[str]:
 
 
 def parse_job_id(stdout: str, stderr: str) -> str:
-    m = JOB_ID_RE.search(stdout) or JOB_ID_RE.search(stderr)
+    clean_out = ANSI_RE.sub('', stdout)
+    clean_err = ANSI_RE.sub('', stderr)
+    m = JOB_ID_RE.search(clean_out) or JOB_ID_RE.search(clean_err)
     if not m:
         sys.exit(f'failed to parse background job id from output:\nSTDOUT: {stdout}\nSTDERR: {stderr}')
     return m.group(1)
+
+
+def resolve_executable(cli: str) -> str:
+    resolved = shutil.which(cli)
+    return resolved if resolved else cli
 
 
 def run_cli(
@@ -539,7 +584,20 @@ def run_cli(
     if cfg and cfg.get('export_config_dir'):
         env = dict(os.environ)
         env['CLAUDE_CONFIG_DIR'] = cfg['config_dir']
-    return subprocess.run(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    resolved_cmd = [resolve_executable(cmd[0]), *cmd[1:]]
+    try:
+        return subprocess.run(
+            resolved_cmd,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+        )
+    except FileNotFoundError:
+        sys.exit(f'CLI executable not found: {cmd[0]}')
 
 
 def extract_model_from_state(state: dict[str, Any]) -> str:
@@ -1053,7 +1111,7 @@ def build_ask_cmd(cfg: dict[str, Any], args: argparse.Namespace, prompt: str, ru
     if rules_text:
         cmd += ['--append-system-prompt', rules_text]
     if args.schema:
-        schema = json.loads(Path(args.schema).read_text(encoding='utf-8'))
+        schema = json.loads(Path(args.schema).read_text(encoding='utf-8-sig'))
         cmd += ['--json-schema', json.dumps(schema, ensure_ascii=False)]
     if args.resume:
         cmd += ['--resume', args.resume]
@@ -1235,7 +1293,15 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            with contextlib.suppress(Exception):
+                stream.reconfigure(encoding='utf-8', errors='replace')
+
+
 def main() -> None:
+    _configure_stdio()
     parser = build_parser()
     args = parser.parse_args()
     commands = {
