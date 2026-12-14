@@ -51,9 +51,10 @@ class InstallTests(unittest.TestCase):
                 rc = self.mod.run_install([], skills_src=skills_src, home=fake_home)
             self.assertEqual(rc, 0)
 
-            for base in (fake_home / '.agents' / 'skills', fake_home / '.claude' / 'skills', fake_home / '.codex' / 'skills'):
+            for base in (fake_home / '.agents' / 'skills', fake_home / '.claude' / 'skills'):
                 for skill in ('codex-agent', 'claude-agent'):
                     self.assertTrue((base / skill / 'SKILL.md').is_file())
+            self.assertFalse((fake_home / '.codex' / 'skills').exists())
 
             # Uninstall removes links without deleting source files
             out2 = io.StringIO()
@@ -61,7 +62,7 @@ class InstallTests(unittest.TestCase):
                 rc2 = self.mod.run_install(['--uninstall'], skills_src=skills_src, home=fake_home)
             self.assertEqual(rc2, 0)
 
-            for base in (fake_home / '.agents' / 'skills', fake_home / '.claude' / 'skills', fake_home / '.codex' / 'skills'):
+            for base in (fake_home / '.agents' / 'skills', fake_home / '.claude' / 'skills'):
                 for skill in ('codex-agent', 'claude-agent'):
                     self.assertFalse(self.mod.path_exists_or_link(base / skill))
             self.assertTrue((skills_src / 'codex-agent' / 'SKILL.md').is_file())

@@ -37,8 +37,6 @@ def default_targets(home: Path | None = None) -> list[Path]:
     targets = [home_dir / '.agents' / 'skills']
     if (home_dir / '.claude').is_dir():
         targets.append(home_dir / '.claude' / 'skills')
-    if (home_dir / '.codex').is_dir():
-        targets.append(home_dir / '.codex' / 'skills')
     return targets
 
 

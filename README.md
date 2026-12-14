@@ -57,7 +57,7 @@ python "$HOME\.agents\subagent-skills\install.py"
 
 Keeping the repo in `~/.agents/subagent-skills` (one level above `~/.agents/skills/`) keeps your workspace tidy and lets every linked agent pick up updates with a single `git -C ~/.agents/subagent-skills pull`.
 
-By default, both `install.sh` and `install.py` link both skills into `~/.agents/skills`, plus `~/.claude/skills` and `~/.codex/skills` when `~/.claude` or `~/.codex` exist. On Windows without symlink privileges, `install.py` automatically falls back to NTFS directory junctions.
+By default, both `install.sh` and `install.py` link both skills into `~/.agents/skills` (discovered automatically by Codex and other Agent Skills-compatible tools), plus `~/.claude/skills` when `~/.claude` exists. On Windows without symlink privileges, `install.py` automatically falls back to NTFS directory junctions.
 
 Common install options (same flags for `install.sh` and `install.py`):
 

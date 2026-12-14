@@ -57,7 +57,7 @@ python "$HOME\.agents\subagent-skills\install.py"
 
 将仓库放在 `~/.agents/subagent-skills`（`~/.agents/skills/` 的上一层），既不占用项目目录，后续只需 `git -C ~/.agents/subagent-skills pull` 即可让所有链接自动更新。
 
-默认会将两个 skill 链接到 `~/.agents/skills`，并在检测到 `~/.claude` 或 `~/.codex` 目录时同步链接到 `~/.claude/skills` 与 `~/.codex/skills`。在未开启开发者模式的 Windows 上，`install.py` 会自动回退到 NTFS 目录联接（junction）。
+默认会将两个 skill 链接到 `~/.agents/skills`（Codex 等支持 Agent Skills 的工具会自动识别该目录），并在检测到 `~/.claude` 目录时同步链接到 `~/.claude/skills`。在未开启开发者模式的 Windows 上，`install.py` 会自动回退到 NTFS 目录联接（junction）。
 
 常用参数（`install.sh` 与 `install.py` 参数一致）：
 

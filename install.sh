@@ -28,13 +28,12 @@ Options:
   -h, --help         Show this help message
 
 Default targets (when neither --target nor --project is given):
-  - ~/.agents/skills (always created if missing)
+  - ~/.agents/skills (always created if missing; discovered by Codex and other Agent Skills tools)
   - ~/.claude/skills (if ~/.claude exists)
-  - ~/.codex/skills  (if ~/.codex exists)
 
 Examples:
   ./install.sh
-  ./install.sh --target ~/.claude/skills --target ~/.codex/skills
+  ./install.sh --target ~/.claude/skills --target ~/.my-agent/skills
   ./install.sh --project /path/to/repo --copy
   ./install.sh --skill claude-agent --uninstall
 EOF
@@ -106,7 +105,6 @@ fi
 if [[ ${#TARGETS[@]} -eq 0 ]]; then
   TARGETS+=("$HOME/.agents/skills")
   [[ -d "$HOME/.claude" ]] && TARGETS+=("$HOME/.claude/skills")
-  [[ -d "$HOME/.codex" ]] && TARGETS+=("$HOME/.codex/skills")
 fi
 
 run_cmd() {
